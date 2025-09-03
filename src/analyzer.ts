@@ -2,7 +2,10 @@
  * Created by Ayelet Technology Private Limited
  */
 
-import Parser, { Query, QueryCapture, SyntaxNode } from 'tree-sitter';
+import Parser from 'tree-sitter';
+type Query = Parser.Query;
+type QueryCapture = Parser.QueryCapture;
+type SyntaxNode = Parser.SyntaxNode;
 import CPP from 'tree-sitter-cpp';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -460,12 +463,15 @@ export class UnrealCodeAnalyzer {
             this.manageCache(this.astCache, file, tree);
           }
 
-          // Use cached query if available
+          // Use cached query if available - remove predicates since they don't work
+          // For functions, we need to check both identifier and field_identifier nodes
           const queryString = type === 'class' 
-            ? `(type_identifier) @id (#eq? @id "${identifier}")`
-            : `(identifier) @id (#eq? @id "${identifier}")`;
+            ? `(type_identifier) @id`
+            : type === 'function'
+            ? `[(identifier) @id (field_identifier) @id]`
+            : `(identifier) @id`;
           
-          const cacheKey = `${type}-${identifier}`;
+          const cacheKey = `${type}-query`;
           let query = this.queryCache.get(cacheKey);
           
           if (!query) {
@@ -478,26 +484,29 @@ export class UnrealCodeAnalyzer {
           }
 
           const matches = query.matches(tree.rootNode);
-          //遍历访问每个matches的每个元素
+          // Filter matches to only include those matching the identifier
           let matchresult : any = [];
-           matches.forEach(match => {
-              if(match.captures[0]) {              
-                const node = match.captures[0].node;
+          matches.forEach(match => {
+            if(match.captures[0]) {              
+              const node = match.captures[0].node;
+              // Check if the node text matches the identifier we're looking for
+              if (node.text === identifier) {
                 const startRow = node.startPosition.row;
                 const lines = content.split('\n');
                 const context = lines
                   .slice(Math.max(0, startRow - 2), startRow + 3)
                   .join('\n');
 
-                  matchresult.push( {
+                matchresult.push({
                   file,
                   line: startRow + 1,
                   column: node.startPosition.column + 1,
                   context,
                 });
               }
+            }
           });
-           return matchresult;
+          return matchresult;
 
         })
       );

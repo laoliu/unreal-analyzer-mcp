@@ -1,4 +1,4 @@
-import Parser, { Query } from 'tree-sitter'; // 引入Tree-sitter的Query类
+import Parser from 'tree-sitter';
 
 export class ExtendedParser extends Parser {  
   
@@ -6,13 +6,11 @@ export class ExtendedParser extends Parser {
     super();
   }
 
-  createQuery(userInput: string): Query {
-    
-    const tree = this.parse(userInput);
-    let tc = tree.walk()
-    const query = new Query(
+  createQuery(queryString: string): Parser.Query {
+    // Create a tree-sitter query directly from the query string
+    const query = new Parser.Query(
       this.getLanguage(), 
-      tc.nodeText
+      queryString
     );
 
     return query;
