@@ -19,7 +19,184 @@ A Model Context Protocol (MCP) server that provides powerful source code analysi
 - **Game Genre Knowledge**: Built-in knowledge base of game genres, features, and implementation patterns
 - **Pattern Detection & Learning**: Identifies common Unreal Engine patterns and provides learning resources
 - **Custom Codebase Support**: Analyze your own Unreal Engine project codebase
+- **UnrealHeaderTool Integration**: Use UHT for accurate parsing of UCLASS, UPROPERTY, and UFUNCTION macros
 
+## UnrealHeaderTool (UHT) Integration
+
+This MCP server now supports UnrealHeaderTool integration for more accurate parsing of Unreal Engine code. UHT is Unreal's official tool that understands all reflection macros and provides exact metadata.
+
+### Benefits of UHT Integration
+
+- **Accurate Macro Parsing**: Correctly interprets UCLASS, UPROPERTY, UFUNCTION, and other macros
+- **Complete Metadata**: Access all specifiers (EditAnywhere, BlueprintCallable, Replicated, etc.)
+- **Official Parser**: Uses the same parser as Unreal Engine itself
+- **Rich Type Information**: Get complete type information including custom types and delegates
+
+### Enabling UHT
+
+#### Command-Line Options
+
+```bash
+# Enable UHT with auto-detection
+node build/index.js --engine-path "C:\Program Files\Epic Games\UE_5.3" --enable-uht
+
+# Specify custom UHT path
+node build/index.js --engine-path "/path/to/UnrealEngine" --uht-path "/path/to/UnrealBuildTool" --enable-uht
+
+# Run UHT on a project
+node build/index.js --engine-path "/path/to/UnrealEngine" --enable-uht --project-path "/path/to/MyProject.uproject" --target-name "MyProjectEditor"
+```
+
+#### Platform-Specific Setup
+
+**Windows:**
+```json
+{
+  "mcpServers": {
+    "unreal-analyzer": {
+      "command": "node",
+      "args": [
+        "path/to/unreal-analyzer/build/index.js",
+        "--engine-path", "C:\\Program Files\\Epic Games\\UE_5.3",
+        "--enable-uht"
+      ]
+    }
+  }
+}
+```
+
+**macOS:**
+```json
+{
+  "mcpServers": {
+    "unreal-analyzer": {
+      "command": "node",
+      "args": [
+        "path/to/unreal-analyzer/build/index.js",
+        "--engine-path", "/Users/Shared/Epic Games/UE_5.3",
+        "--enable-uht"
+      ]
+    }
+  }
+}
+```
+
+**Linux/WSL:**
+```json
+{
+  "mcpServers": {
+    "unreal-analyzer": {
+      "command": "node",
+      "args": [
+        "path/to/unreal-analyzer/build/index.js",
+        "--engine-path", "/mnt/d/UE/UE_5.4",
+        "--enable-uht"
+      ]
+    }
+  }
+}
+```
+
+**Note for WSL Users:** The analyzer automatically detects WSL and handles path conversion between Windows and Linux formats. You can use either WSL paths (`/mnt/d/UE/UE_5.4`) or Windows paths (`D:\UE\UE_5.4`).
+
+### Using UHT Tools
+
+#### Initialize with UHT
+```typescript
+{
+  "name": "set_unreal_path",
+  "arguments": {
+    "path": "/path/to/UnrealEngine",
+    "enableUHT": true,
+    "uhtPath": "/path/to/UnrealBuildTool" // Optional
+  }
+}
+```
+
+#### Run UHT on a Project
+```typescript
+{
+  "name": "run_uht",
+  "arguments": {
+    "projectPath": "/path/to/MyProject.uproject",
+    "targetName": "MyProjectEditor" // Optional
+  }
+}
+```
+
+#### Check UHT Status
+```typescript
+{
+  "name": "get_uht_status",
+  "arguments": {}
+}
+```
+
+#### Search Classes with UHT Data
+```typescript
+{
+  "name": "search_classes",
+  "arguments": {
+    "pattern": "ACharacter.*"
+  }
+}
+```
+
+### UHT Compatibility
+
+The UHT integration has been tested with:
+- **Unreal Engine 5.4** - ✅ Fully working
+- **Unreal Engine 5.5** - ⚠️ JSON export has circular reference issues
+- **Unreal Engine 5.6** - ⚠️ Verse integration causes JSON export errors
+
+For best results, use Unreal Engine 5.4 or earlier versions.
+
+### Example: Analyzing a Project with UHT
+
+```typescript
+// 1. Initialize with engine path and enable UHT
+{
+  "name": "set_unreal_path",
+  "arguments": {
+    "path": "/mnt/d/UE/UE_5.4",
+    "enableUHT": true
+  }
+}
+
+// 2. Run UHT on your project
+{
+  "name": "run_uht", 
+  "arguments": {
+    "projectPath": "/mnt/d/Git/Motion/Motion.uproject",
+    "targetName": "Motion"
+  }
+}
+
+// 3. Check UHT status
+{
+  "name": "get_uht_status"
+}
+// Returns: { enabled: true, ready: true, stats: { modules: 1, classes: 16, structs: 8 } }
+
+// 4. Search for classes using UHT data
+{
+  "name": "search_classes",
+  "arguments": {
+    "pattern": "Motion.*Component"
+  }
+}
+```
+
+### Troubleshooting UHT Integration
+
+#### MCP Inspector Issues
+If using the MCP Inspector (`npx @modelcontextprotocol/inspector`), note that all debug output is sent to stderr to avoid interfering with the JSON-RPC protocol.
+
+#### Missing Plugin Errors
+If UHT reports missing plugins, ensure all required plugins are installed in your engine or remove them from your .uproject file.
+
+#### Path Not Found Errors
+The analyzer requires either a custom codebase path or Unreal Engine path to be set before using tools like `find_references`. Set the appropriate path using `set_custom_codebase` or `set_unreal_path`.
 
 ## Quick Start
 
@@ -79,9 +256,11 @@ Add the following to your Cline MCP settings file (`%APPDATA%\Code\User\globalSt
 
 The analyzer is built using:
 - TypeScript for type-safe code
-- Tree-sitter for robust C++ parsing
+- Tree-sitter for robust C++ parsing (fallback)
+- **UnrealHeaderTool for accurate Unreal macro parsing**
 - Model Context Protocol SDK for AI assistant integration
 - Glob for file pattern matching
+- **Cross-platform path handling for Windows/macOS/Linux/WSL**
 
 Key dependencies:
 - @modelcontextprotocol/create-server: ^0.1.0
@@ -510,6 +689,9 @@ The analyzer will throw clear error messages when:
 - Syntax errors in search queries or C++ code
 - Access to source files is restricted
 - Tree-sitter parsing fails for C++ files
+- **UHT execution fails or is not properly configured**
+- **Search tools are used before setting a valid path**
+- **UHT JSON files cannot be parsed**
 
 ### Performance Considerations
 

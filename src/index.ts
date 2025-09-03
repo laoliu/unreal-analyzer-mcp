@@ -9,6 +9,7 @@ import { UnrealCodeAnalyzer } from './analyzer.js';
 import { GAME_GENRES, GameGenre, GenreFlag } from './types/game-genres.js';
 import { z } from "zod";
 import { LogLevel, Logger } from './logger.js';
+import { program } from 'commander';
 
 const logger = new Logger();
 class UnrealAnalyzerServer {
@@ -54,6 +55,15 @@ class UnrealAnalyzerServer {
               path: {
                 type: 'string',
                 description: 'Absolute path to Unreal Engine source directory',
+              },
+              enableUHT: {
+                type: 'boolean',
+                description: 'Enable UnrealHeaderTool integration for accurate parsing',
+                default: false,
+              },
+              uhtPath: {
+                type: 'string',
+                description: 'Optional: Path to UnrealBuildTool executable',
               },
             },
             required: ['path'],
@@ -235,6 +245,46 @@ class UnrealAnalyzerServer {
             required: ['query'],
           },
         },
+        {
+          name: 'run_uht',
+          description: 'Run UnrealHeaderTool to parse project headers',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              projectPath: {
+                type: 'string',
+                description: 'Path to Unreal Engine project (.uproject file)',
+              },
+              targetName: {
+                type: 'string',
+                description: 'Optional: Name of the target to build',
+              },
+            },
+            required: ['projectPath'],
+          },
+        },
+        {
+          name: 'get_uht_status',
+          description: 'Get status of UnrealHeaderTool integration',
+          inputSchema: {
+            type: 'object',
+            properties: {},
+          },
+        },
+        {
+          name: 'search_classes',
+          description: 'Search for classes by name pattern',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              pattern: {
+                type: 'string',
+                description: 'Pattern to search for (regex supported)',
+              },
+            },
+            required: ['pattern'],
+          },
+        },
       ],
     }));
     
@@ -279,6 +329,12 @@ class UnrealAnalyzerServer {
           return this.handleSetUnrealPath(parsed);
         case 'set_custom_codebase':
           return this.handleSetCustomCodebase(parsed);
+        case 'run_uht':
+          return this.handleRunUHT(parsed);
+        case 'get_uht_status':
+          return this.handleGetUHTStatus();
+        case 'search_classes':
+          return this.handleSearchClasses(parsed);
         default:
           throw new Error(`Unknown tool: ${name}`);
       }
@@ -297,12 +353,25 @@ class UnrealAnalyzerServer {
 
   private async handleSetUnrealPath(args: any) {
     try {
-      await this.analyzer.initialize(args.path);
+      await this.analyzer.initialize(args.path, {
+        enableUHT: args.enableUHT || false,
+        uhtPath: args.uhtPath
+      });
+      
+      let message = `Successfully set Unreal Engine path to: ${args.path}`;
+      const status = this.analyzer.getUHTStatus();
+      if (status.enabled) {
+        message += `\nUHT integration: ${status.ready ? 'Ready' : 'Initialized (run UHT to load data)'}`;
+        if (status.stats) {
+          message += `\nLoaded: ${status.stats.classes} classes, ${status.stats.structs} structs from ${status.stats.modules} modules`;
+        }
+      }
+      
       return {
         content: [
           {
             type: 'text',
-            text: `Successfully set Unreal Engine path to: ${args.path}`,
+            text: message,
           },
         ],
       };
@@ -587,13 +656,131 @@ class UnrealAnalyzerServer {
     }
   }
 
-  async run() {    
+  private async handleRunUHT(args: any) {
+    try {
+      if (!this.analyzer.getUHTStatus().enabled) {
+        throw new Error('UHT is not enabled. Initialize with enableUHT option first.');
+      }
+      
+      await this.analyzer.runUHT(args.projectPath, args.targetName);
+      const status = this.analyzer.getUHTStatus();
+      
+      let message = `Successfully ran UnrealHeaderTool for project: ${args.projectPath}`;
+      if (status.stats) {
+        message += `\nLoaded: ${status.stats.classes} classes, ${status.stats.structs} structs from ${status.stats.modules} modules`;
+      }
+      
+      return {
+        content: [
+          {
+            type: 'text',
+            text: message,
+          },
+        ],
+      };
+    } catch (error) {
+      throw new Error(error instanceof Error ? error.message : 'Failed to run UHT');
+    }
+  }
 
+  private async handleGetUHTStatus() {
+    const status = this.analyzer.getUHTStatus();
+    
+    let message = `UHT Status:\n`;
+    message += `Enabled: ${status.enabled}\n`;
+    message += `Ready: ${status.ready}`;
+    
+    if (status.stats) {
+      message += `\n\nStatistics:\n`;
+      message += `Modules: ${status.stats.modules}\n`;
+      message += `Classes: ${status.stats.classes}\n`;
+      message += `Structs: ${status.stats.structs}`;
+    }
+    
+    if (!status.enabled) {
+      message += '\n\nTo enable UHT, initialize with enableUHT option or use --enable-uht command-line flag.';
+    } else if (!status.ready) {
+      message += '\n\nUHT is enabled but no data is loaded. Run the run_uht tool to parse project headers.';
+    }
+    
+    return {
+      content: [
+        {
+          type: 'text',
+          text: message,
+        },
+      ],
+    };
+  }
+
+  private async handleSearchClasses(args: any) {
+    try {
+      const classes = await this.analyzer.searchClasses(args.pattern);
+      
+      // Format results for better readability
+      const formattedClasses = classes.map(c => ({
+        name: c.name,
+        file: c.file,
+        line: c.line,
+        superclasses: c.superclasses,
+        methodCount: c.methods.length,
+        propertyCount: c.properties.length,
+      }));
+      
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(formattedClasses, null, 2),
+          },
+        ],
+      };
+    } catch (error) {
+      throw new Error(error instanceof Error ? error.message : 'Failed to search classes');
+    }
+  }
+
+  async run() {    
     const transport = new StdioServerTransport();
     await this.server.connect(transport);
     console.error('Unreal Engine Analyzer MCP server running on stdio');
   }
 }
 
-const server = new UnrealAnalyzerServer();
-server.run().catch(console.error);
+// Parse command-line arguments
+program
+  .option('--engine-path <path>', 'Path to Unreal Engine installation')
+  .option('--uht-path <path>', 'Path to UnrealBuildTool executable')
+  .option('--enable-uht', 'Enable UnrealHeaderTool integration')
+  .option('--project-path <path>', 'Path to Unreal Engine project (.uproject)')
+  .option('--target-name <name>', 'Name of the target to build (for UHT)')
+  .parse(process.argv);
+
+const options = program.opts();
+
+async function main() {
+  const server = new UnrealAnalyzerServer();
+  
+  // Initialize with CLI options if provided
+  if (options.enginePath) {
+    console.error('Initializing with engine path:', options.enginePath);
+    try {
+      await server['analyzer'].initialize(options.enginePath, {
+        uhtPath: options.uhtPath,
+        enableUHT: options.enableUht
+      });
+      
+      // Run UHT if project path is provided
+      if (options.enableUht && options.projectPath) {
+        console.error('Running UHT for project:', options.projectPath);
+        await server['analyzer'].runUHT(options.projectPath, options.targetName);
+      }
+    } catch (error) {
+      console.error('Failed to initialize from CLI options:', error);
+    }
+  }
+  
+  await server.run();
+}
+
+main().catch(console.error);

@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as glob from 'glob';
 import { ExtendedParser } from './extendedparser.js';
+import { UHTParser, UHTClassInfo, UHTPropertyInfo, UHTFunctionInfo } from './uht-parser.js';
 
 interface ClassInfo {
   name: string;
@@ -124,6 +125,7 @@ interface CodePatternMatch {
 
 export class UnrealCodeAnalyzer {
   private parser: ExtendedParser;
+  private uhtParser: UHTParser;
   private unrealPath: string | null = null;
   private customPath: string | null = null;
   private classCache: Map<string, ClassInfo> = new Map();
@@ -132,6 +134,7 @@ export class UnrealCodeAnalyzer {
   private initialized: boolean = false;
   private readonly MAX_CACHE_SIZE = 1000;
   private cacheQueue: string[] = [];
+  private useUHT: boolean = false;
 
   // Common query patterns
   private readonly QUERY_PATTERNS = {
@@ -144,6 +147,7 @@ export class UnrealCodeAnalyzer {
   constructor() {
     this.parser = new ExtendedParser();
     this.parser.setLanguage(CPP);
+    this.uhtParser = new UHTParser();
     
     // Pre-cache common queries
     Object.entries(this.QUERY_PATTERNS).forEach(([key, pattern]) => {
@@ -176,7 +180,7 @@ export class UnrealCodeAnalyzer {
     return this.initialized;
   }
 
-  public async initialize(enginePath: string): Promise<void> {
+  public async initialize(enginePath: string, options?: { uhtPath?: string; enableUHT?: boolean }): Promise<void> {
     if (!fs.existsSync(enginePath)) {
       throw new Error('Invalid Unreal Engine path: Directory does not exist');
     }
@@ -187,8 +191,27 @@ export class UnrealCodeAnalyzer {
     }
 
     this.unrealPath = enginePath;
+    
+    // Try to initialize UHT if enabled
+    if (options?.enableUHT) {
+      try {
+        console.error('Initializing UnrealHeaderTool integration...');
+        await this.uhtParser.initialize(enginePath, options.uhtPath);
+        // Note: We'll run UHT later when needed, not during initialization
+        this.useUHT = true;
+        console.error('UHT integration enabled');
+      } catch (error) {
+        console.error('Failed to initialize UHT, falling back to Tree-sitter:', error);
+        this.useUHT = false;
+      }
+    }
+    
     this.initialized = true;
-    await this.buildInitialCache();
+    
+    // Only build tree-sitter cache if UHT is not available
+    if (!this.useUHT) {
+      await this.buildInitialCache();
+    }
   }
 
   public async initializeCustomCodebase(customPath: string): Promise<void> {
@@ -376,7 +399,17 @@ export class UnrealCodeAnalyzer {
       return cachedInfo;
     }
 
-    // Search for the class
+    // Try UHT first if available
+    if (this.useUHT && this.uhtParser.isInitializedAndReady()) {
+      const uhtClass = this.uhtParser.getClass(className);
+      if (uhtClass) {
+        const classInfo = this.convertUHTToClassInfo(uhtClass);
+        this.classCache.set(className, classInfo);
+        return classInfo;
+      }
+    }
+
+    // Fall back to tree-sitter parsing
     const searchPath = this.customPath || this.unrealPath;
     if (!searchPath) {
       throw new Error('No valid search path configured');
@@ -396,6 +429,53 @@ export class UnrealCodeAnalyzer {
     }
 
     throw new Error(`Class not found: ${className}`);
+  }
+
+  private convertUHTToClassInfo(uhtClass: UHTClassInfo): ClassInfo {
+    return {
+      name: uhtClass.name,
+      file: uhtClass.filePath,
+      line: uhtClass.lineNumber,
+      superclasses: uhtClass.superClass ? [uhtClass.superClass] : [],
+      interfaces: uhtClass.interfaces,
+      methods: uhtClass.functions.map(func => this.convertUHTFunctionToMethodInfo(func)),
+      properties: uhtClass.properties.map(prop => this.convertUHTPropertyToPropertyInfo(prop)),
+      comments: [] // UHT doesn't provide comments directly
+    };
+  }
+
+  private convertUHTFunctionToMethodInfo(func: UHTFunctionInfo): MethodInfo {
+    return {
+      name: func.name,
+      returnType: func.returnType,
+      parameters: func.parameters.map(param => ({
+        name: param.name,
+        type: param.type,
+        defaultValue: param.defaultValue
+      })),
+      isVirtual: func.flags.includes('Virtual'),
+      isOverride: func.flags.includes('Override'),
+      visibility: this.determineVisibilityFromFlags(func.flags),
+      comments: [],
+      line: func.lineNumber
+    };
+  }
+
+  private convertUHTPropertyToPropertyInfo(prop: UHTPropertyInfo): PropertyInfo {
+    return {
+      name: prop.name,
+      type: prop.type,
+      visibility: this.determineVisibilityFromFlags(prop.flags),
+      comments: [],
+      line: prop.lineNumber
+    };
+  }
+
+  private determineVisibilityFromFlags(flags: string[]): 'public' | 'protected' | 'private' {
+    if (flags.includes('Public')) return 'public';
+    if (flags.includes('Protected')) return 'protected';
+    if (flags.includes('Private')) return 'private';
+    return 'public'; // Default to public for UPROPERTY/UFUNCTION
   }
 
   public async findClassHierarchy(
@@ -439,7 +519,7 @@ export class UnrealCodeAnalyzer {
 
     const searchPath = this.customPath || this.unrealPath;
     if (!searchPath) {
-      throw new Error('No valid search path configured');
+      throw new Error('No search path configured. Please set a custom codebase path using set_custom_codebase or an Unreal Engine path using set_unreal_path first.');
     }
 
     const files = glob.sync('**/*.{h,cpp}', {
@@ -969,5 +1049,102 @@ export class UnrealCodeAnalyzer {
     }
 
     return subsystemInfo;
+  }
+
+  /**
+   * Run UnrealHeaderTool to generate JSON data for the project
+   */
+  public async runUHT(projectPath?: string, targetName?: string): Promise<void> {
+    if (!this.useUHT) {
+      throw new Error('UHT is not enabled. Initialize with enableUHT option.');
+    }
+
+    const pathToUse = projectPath || this.unrealPath;
+    if (!pathToUse) {
+      throw new Error('No project path provided and no Unreal path configured');
+    }
+
+    console.error('Running UnrealHeaderTool...');
+    await this.uhtParser.runUHT(pathToUse, targetName);
+    
+    // Refresh class cache with UHT data
+    if (this.uhtParser.isInitializedAndReady()) {
+      const uhtClasses = this.uhtParser.getAllClasses();
+      for (const uhtClass of uhtClasses) {
+        const classInfo = this.convertUHTToClassInfo(uhtClass);
+        this.classCache.set(classInfo.name, classInfo);
+      }
+      console.error(`Loaded ${uhtClasses.length} classes from UHT`);
+    }
+  }
+
+  /**
+   * Get UHT status and statistics
+   */
+  public getUHTStatus(): { enabled: boolean; ready: boolean; stats?: { modules: number; classes: number; structs: number } } {
+    if (!this.useUHT) {
+      return { enabled: false, ready: false };
+    }
+
+    const ready = this.uhtParser.isInitializedAndReady();
+    const stats = ready ? this.uhtParser.getCacheStats() : undefined;
+    
+    return {
+      enabled: true,
+      ready,
+      stats
+    };
+  }
+
+  /**
+   * Search classes using UHT or tree-sitter
+   */
+  public async searchClasses(pattern: string): Promise<ClassInfo[]> {
+    if (!this.initialized) {
+      throw new Error('Analyzer not initialized');
+    }
+
+    const results: ClassInfo[] = [];
+
+    // Try UHT first if available
+    if (this.useUHT && this.uhtParser.isInitializedAndReady()) {
+      const uhtClasses = this.uhtParser.searchClasses(pattern);
+      for (const uhtClass of uhtClasses) {
+        results.push(this.convertUHTToClassInfo(uhtClass));
+      }
+      return results;
+    }
+
+    // Fall back to tree-sitter search
+    const regex = new RegExp(pattern, 'i');
+    for (const [className, classInfo] of this.classCache.entries()) {
+      if (regex.test(className)) {
+        results.push(classInfo);
+      }
+    }
+
+    // If not enough results, search files
+    if (results.length < 10) {
+      const searchPath = this.customPath || this.unrealPath;
+      if (searchPath) {
+        const files = glob.sync('**/*.h', {
+          cwd: searchPath,
+          absolute: true,
+        }).slice(0, 100); // Limit to first 100 files
+
+        for (const file of files) {
+          await this.parseFile(file);
+        }
+
+        // Search again in expanded cache
+        for (const [className, classInfo] of this.classCache.entries()) {
+          if (regex.test(className) && !results.some(r => r.name === className)) {
+            results.push(classInfo);
+          }
+        }
+      }
+    }
+
+    return results;
   }
 }
