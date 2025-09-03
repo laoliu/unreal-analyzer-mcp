@@ -517,13 +517,14 @@ export class UnrealCodeAnalyzer {
       throw new Error('Analyzer not initialized');
     }
 
-    if (!this.unrealPath) {
+    const searchPath = this.customPath || this.unrealPath;
+    if (!searchPath) {
       throw new Error('No valid search path configured');
     }
 
     const results: CodeReference[] = [];
     const files = glob.sync(`**/${filePattern}`, {
-      cwd: this.unrealPath,
+      cwd: searchPath,
       absolute: true,
     });
 
